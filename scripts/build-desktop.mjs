@@ -38,7 +38,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { createSigner, peFiles } from './windows-sign.mjs';
+import { createSigner, peFiles, prepareSquirrelVendor } from './windows-sign.mjs';
 import { buildSetup } from './windows-setup.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -399,29 +399,43 @@ if (args.includes('--installer')) {
     }
   }
   const { createWindowsInstaller } = await import('electron-winstaller');
+  const { rcedit } = await import('rcedit');
   const installer = path.join(outRoot, 'installer');
   fs.rmSync(installer, { recursive: true, force: true });
-  await createWindowsInstaller({
-    // Signing: Squirrel signs what it adds (Update.exe, the stubs, Setup.exe) through its signtool.exe, here the SDK's.
-    ...(signer ? { vendorDirectory: signer.squirrelVendor(path.join(winstaller, 'vendor')), signWithParams: signer.squirrelParams } : {}),
-    appDirectory: out,
-    outputDirectory: installer,
-    name: 'taskdesk',
-    // name: Squirrel's id (%LOCALAPPDATA%\taskdesk, the uninstall key, com.squirrel.taskdesk.Taskdesk): never renamed.
-    title: 'Dreamshift',
-    exe: exeName,
+  // Copy vendor/ so Squirrel.exe (installed and self-updated as Update.exe) gets Dreamshift's version info (#5737)
+  // without mutating node_modules; when signing, squirrelVendor also swaps in the SDK's signtool.exe.
+  const squirrel = await prepareSquirrelVendor({
+    vendor: path.join(winstaller, 'vendor'),
     version,
-    authors: 'Dreamshift',
-    description: 'Dreamshift: background Claude Code agents',
-    setupExe: 'TaskdeskSetup.exe',
-    setupIcon: WIN_ICON,
-    // The window while Squirrel installs: our pulsing dot instead of Squirrel's own animation (scripts/windows-setup/install-gif.py).
-    loadingGif: path.join(root, 'assets', 'windows-install.gif'),
-    // Apps & features shows this icon; Squirrel fetches it at install time (an https address, no file).
-    iconUrl: 'https://raw.githubusercontent.com/dreamshiftdev/dreamshift/master/assets/Dreamshift.ico',
-    noMsi: true,
-    noDelta: true, // every update is the full package: simpler, and no older package needed at build time
+    rceditFn: rcedit,
+    signer,
   });
+  try {
+    await createWindowsInstaller({
+      // Signing: Squirrel signs what it adds (Update.exe, the stubs, Setup.exe) through its signtool.exe, here the SDK's.
+      vendorDirectory: squirrel.vendor,
+      ...(signer ? { signWithParams: signer.squirrelParams } : {}),
+      appDirectory: out,
+      outputDirectory: installer,
+      name: 'taskdesk',
+      // name: Squirrel's id (%LOCALAPPDATA%\taskdesk, the uninstall key, com.squirrel.taskdesk.Taskdesk): never renamed.
+      title: 'Dreamshift',
+      exe: exeName,
+      version,
+      authors: 'Dreamshift',
+      description: 'Dreamshift: background Claude Code agents',
+      setupExe: 'TaskdeskSetup.exe',
+      setupIcon: WIN_ICON,
+      // The window while Squirrel installs: our pulsing dot instead of Squirrel's own animation (scripts/windows-setup/install-gif.py).
+      loadingGif: path.join(root, 'assets', 'windows-install.gif'),
+      // Apps & features shows this icon; Squirrel fetches it at install time (an https address, no file).
+      iconUrl: 'https://raw.githubusercontent.com/dreamshiftdev/dreamshift/master/assets/Dreamshift.ico',
+      noMsi: true,
+      noDelta: true, // every update is the full package: simpler, and no older package needed at build time
+    });
+  } finally {
+    squirrel.cleanup();
+  }
   // The download is our starter around Squirrel's setup (scripts/windows-setup.mjs): a second run while one installs
   // says so, and a run over an installed Dreamshift starts it with --update-now instead of installing it again.
   const squirrelSetup = path.join(outRoot, 'SquirrelSetup.exe');

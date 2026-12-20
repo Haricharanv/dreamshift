@@ -145,6 +145,53 @@ function unsigned(files) {
   return rows.filter(([status]) => status === 'NotSigned').map(([, f]) => f);
 }
 
+/**
+ * Version info stamped onto Squirrel.exe (installed and self-updated as Update.exe). Without it Update.exe has blank
+ * FileDescription, ProductName and CompanyName, so Windows 11 Startup apps and its sign-in toast call Dreamshift
+ * "Update" with no publisher (#5737).
+ */
+export function updateExeVersionInfo(version) {
+  return {
+    'file-version': version,
+    'product-version': version,
+    'version-string': {
+      ProductName: 'Dreamshift',
+      FileDescription: 'Dreamshift',
+      CompanyName: 'Dreamshift',
+      LegalCopyright: 'MIT License, Dreamshift contributors',
+      OriginalFilename: 'Update.exe',
+      InternalFilename: 'Update',
+    },
+  };
+}
+
+/**
+ * Prepares a copy of electron-winstaller's vendor folder for createWindowsInstaller: swaps in the SDK signtool when
+ * signing (`signer.squirrelVendor`) and stamps Squirrel.exe with Dreamshift's version info so Update.exe carries
+ * Dreamshift's name and publisher. Never mutates node_modules.
+ */
+export async function prepareSquirrelVendor({ vendor, version, rceditFn, signer = null }) {
+  let ownTmp = null;
+  let dir;
+  if (signer) {
+    dir = signer.squirrelVendor(vendor);
+  } else {
+    ownTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taskdesk-squirrel-'));
+    dir = path.join(ownTmp, 'squirrel-vendor');
+    fs.cpSync(vendor, dir, { recursive: true });
+  }
+  const cleanup = () => {
+    if (ownTmp) fs.rmSync(ownTmp, { recursive: true, force: true });
+  };
+  try {
+    await rceditFn(path.join(dir, 'Squirrel.exe'), updateExeVersionInfo(version));
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+  return { vendor: dir, cleanup };
+}
+
 /** Every file Windows runs code from, in a folder (exe, dll, node). */
 export function peFiles(dir) {
   const out = [];
